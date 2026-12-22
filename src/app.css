@@ -1,0 +1,179 @@
+@font-face {
+	font-family: 'Titillium Web';
+	font-weight: 600;
+	font-display: swap;
+	src: url('./lib/assets/fonts/TitilliumWeb-SemiBold.ttf') format('truetype');
+}
+@font-face {
+	font-family: 'Titillium Web';
+	font-weight: 700;
+	font-display: swap;
+	src: url('./lib/assets/fonts/TitilliumWeb-Bold.ttf') format('truetype');
+}
+
+:root {
+	color-scheme: dark;
+
+	--c-page: #161616;
+	--c-frame: #313031;
+	--c-frame-hi: #424142;
+	--c-inset: #242324;
+	--c-inset-2: #1c1b1c;
+	--c-edge-dark: #0e0e0e;
+	--c-edge-light: #545354;
+	--c-slot: #6f6e6f;
+	--c-slot-hi: #8e8d8e;
+	--c-slot-lo: #4a494a;
+	--c-heading: #ffe6c0;
+	--c-text: #f0eeee;
+	--c-muted: #a9a6a6;
+	--c-accent: #f6a01a;
+	--c-accent-hi: #ffc35c;
+	--c-link: #ffc46b;
+	--c-green: #5eb663;
+	--c-red: #d6574f;
+	--c-blue: #6aaee6;
+
+	--font: 'Titillium Web', system-ui, sans-serif;
+	--shadow-frame:
+		0 0 0 2px var(--c-edge-dark), inset 0 1px 0 var(--c-frame-hi), 0 6px 18px rgb(0 0 0 / 0.55);
+	--shadow-inset: inset 0 0 0 1px var(--c-edge-dark), inset 0 3px 6px rgb(0 0 0 / 0.55);
+
+	font-family: var(--font);
+	font-weight: 600;
+	font-size: 15px;
+	line-height: 1.4;
+	color: var(--c-text);
+	background: var(--c-page);
+}
+
+*,
+*::before,
+*::after {
+	box-sizing: border-box;
+}
+
+html,
+body {
+	margin: 0;
+	height: 100%;
+}
+
+body {
+	background:
+		radial-gradient(ellipse at top, rgb(255 255 255 / 0.04), transparent 60%), var(--c-page);
+}
+
+a {
+	color: var(--c-link);
+	text-decoration: none;
+}
+a:hover {
+	text-decoration: underline;
+}
+
+h1,
+h2,
+h3 {
+	font-weight: 700;
+	color: var(--c-heading);
+	margin: 0;
+	line-height: 1.2;
+}
+
+img {
+	image-rendering: auto;
+}
+
+:focus-visible {
+	outline: 2px solid var(--c-accent);
+	outline-offset: 1px;
+}
+
+/* ------------------------------------------------------------ shared building blocks */
+
+/** A Factorio window: light frame with a bold title bar. */
+.frame {
+	background: var(--c-frame);
+	box-shadow: var(--shadow-frame);
+	border-radius: 3px;
+	padding: 8px 12px 12px;
+}
+
+.frame-title {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	min-height: 32px;
+	margin-bottom: 8px;
+	font-size: 1.15rem;
+}
+
+/* The striped "drag handle" filler of Factorio window titles. */
+.frame-title::after {
+	content: '';
+	flex: 1;
+	align-self: stretch;
+	margin-block: 6px;
+	min-width: 24px;
+	background: repeating-linear-gradient(
+		to bottom,
+		#1f1e1f 0 2px,
+		#4a494a 2px 3px,
+		transparent 3px 5px
+	);
+	border-radius: 2px;
+	opacity: 0.8;
+}
+
+/** A recessed content area. */
+.inset {
+	background: var(--c-inset);
+	box-shadow: var(--shadow-inset);
+	border-radius: 2px;
+	padding: 10px 12px;
+}
+
+.label {
+	color: var(--c-heading);
+	font-weight: 700;
+}
+
+.muted {
+	color: var(--c-muted);
+}
+
+.sr-only {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	padding: 0;
+	margin: -1px;
+	overflow: hidden;
+	clip-path: inset(50%);
+	white-space: nowrap;
+	border: 0;
+}
+
+/** Factorio-style button. */
+.btn {
+	font: inherit;
+	color: #1b1b1b;
+	background: linear-gradient(#cfcdcf, #a9a7a9);
+	border: 0;
+	border-radius: 3px;
+	box-shadow:
+		0 0 0 1px var(--c-edge-dark),
+		inset 0 1px 0 #ececec;
+	padding: 3px 12px;
+	cursor: pointer;
+}
+.btn:hover {
+	background: linear-gradient(#ffd18a, var(--c-accent));
+}
+.btn:active {
+	background: linear-gradient(var(--c-accent), #d88a10);
+}
+.btn[aria-pressed='true'] {
+	background: linear-gradient(#ffc35c, #e38f12);
+}

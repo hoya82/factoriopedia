@@ -24,9 +24,8 @@
 	);
 	/** Keys of the per-quality stats, which replace the plain rows for the same values. */
 	let statKeys = $derived(new Set(item.stats?.map((s) => s.key)));
-	let typeLabel = $derived(
-		item.kind === 'fluid' ? 'Fluid' : item.type === 'item' ? 'Item' : `Item (${item.type})`
-	);
+	// Only what the game shows: the prototype type (ammo, rail-planner...) is internal.
+	let typeLabel = $derived(item.kind === 'fluid' ? 'Fluid' : 'Item');
 </script>
 
 <article class="view">
@@ -78,7 +77,7 @@
 				</dd>
 			{/if}
 			{#if item.burntResult}
-				<dt>Burnt result</dt>
+				<dt>Spent result</dt>
 				<dd><Slot kind="item" name={item.burntResult} size="sm" /></dd>
 			{/if}
 			{#if item.crafter && !statKeys.has('crafting_speed')}
@@ -91,6 +90,16 @@
 					{fmtNumber(item.defaultTemperature)} °C{item.maxTemperature !== undefined
 						? ` (max ${fmtNumber(item.maxTemperature)} °C)`
 						: ''}
+				</dd>
+			{/if}
+			{#if item.resistances}
+				<dt>Resistances</dt>
+				<dd>
+					<ul class="resistances">
+						{#each item.resistances as r (r.type)}
+							<li>{r.title} {fmtNumber(r.decrease)}/{fmtNumber(r.percent * 100)}%</li>
+						{/each}
+					</ul>
 				</dd>
 			{/if}
 			{#if item.researchUses}
@@ -230,6 +239,14 @@
 		align-items: center;
 		gap: 6px;
 		flex-wrap: wrap;
+	}
+	.resistances {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 2px 14px;
+		margin: 0;
+		padding: 0;
+		list-style: none;
 	}
 	.sources {
 		display: flex;

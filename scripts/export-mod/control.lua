@@ -7,6 +7,11 @@
 --   qualities     the visible quality chain, normal first
 --   stats         per item, stats of the item, of the entity it places or of the
 --                 equipment it becomes, with one value per quality
+--   combat_robots health and lifetime of the robots that capsules and rockets create
+--
+-- Some values only exist after the first tick (a character's logistic cell). on_init
+-- places probes for them in the map; the dump then runs the saved map for a few ticks
+-- with --benchmark, and on_tick writes factoriopedia-export-tick.json.
 --
 -- Values are read from the engine wherever the API has a quality-aware getter. The
 -- rest use the quality prototype's own multipliers (documented in QualityPrototype),
@@ -14,6 +19,9 @@
 -- Units: W for power, J for energy, tiles, seconds, fractions for percentages.
 
 local TICKS_PER_SECOND = 60
+
+--- Measurements that failed, reported by build-data.
+local errors = {}
 
 local qualities = {}
 do
@@ -30,7 +38,7 @@ end
 local function each(fn)
   local values, any = {}, false
   for i, quality in ipairs(qualities) do
-    local ok, value = pcall(fn, quality)
+    local ok, value = pcall(fn, quality, i)
     if not ok or value == nil then return nil end
     if type(value) == "number" and (value ~= value or value == math.huge or value == -math.huge) then
       return nil
@@ -71,13 +79,13 @@ local function measure_entity(name, quality, fn)
   return result
 end
 
-local equipment_grid
+local equipment_grid, character
 --- Puts `name` of `quality` into a legendary mech armor worn by a character on the
 --- test surface (so surface dependent values such as solar power are defined),
---- returns fn(equipment), then empties the grid.
+--- returns fn(equipment, grid, character), then empties the grid.
 local function measure_equipment(name, quality, fn)
   if not equipment_grid then
-    local character = test_surface().create_entity({
+    character = test_surface().create_entity({
       name = "character", position = { -16, -16 }, force = "player"
     })
     local armor = character.get_inventory(defines.inventory.character_armor)
@@ -86,7 +94,7 @@ local function measure_equipment(name, quality, fn)
   end
   local equipment = equipment_grid.put({ name = name, quality = quality.name })
   if not equipment then error("cannot place " .. name) end
-  local ok, result = pcall(fn, equipment)
+  local ok, result = pcall(fn, equipment, equipment_grid, character)
   equipment_grid.clear()
   if not ok then error(result) end
   return result
@@ -137,6 +145,17 @@ local FLYING_ROBOTS = { ["construction-robot"] = true, ["logistic-robot"] = true
 local function entity_stats(e, stats)
   local t = e.type
   add(stats, "health", function(q) return e.get_max_health(q) end)
+  -- Tiles the building occupies. Vehicles and rolling stock are not placed on the tile
+  -- grid, robots take no space, and one rail item places rails of many shapes: no
+  -- dimensions for them.
+  local rail = t:find("rail") and not (t == "rail-support" or t:find("signal"))
+  if e.tile_width > 0 and not (ROLLING_STOCK[t] or t == "car" or t == "spider-vehicle" or rail) then
+    add(stats, "dimensions", function() return e.tile_width .. "×" .. e.tile_height end)
+  end
+  local mineable = e.mineable_properties
+  if mineable and mineable.minable then
+    add(stats, "mining_time", function() return mineable.mining_time end)
+  end
   if CRAFTERS[t] then
     add(stats, "crafting_speed", function(q) return e.get_crafting_speed(q) end)
   end
@@ -164,9 +183,91 @@ local function entity_stats(e, stats)
     end)
     add(stats, "beacon_area", function(q) return 2 * e.get_supply_area_distance(q) + e.tile_width end)
   end
-  if t ~= "accumulator" then -- for accumulators these are the flow limits below
-    add(stats, "energy_usage", function(q) return e.get_max_energy_usage(q) * TICKS_PER_SECOND end)
+  local electric = e.electric_energy_source_prototype
+  -- Electric sources that feed the network (generators, solar panels, lightning rods).
+  local producer = electric and (electric.usage_priority:find("output") or electric.usage_priority == "solar") and true
+  if t == "reactor" then
+    -- The prototype's consumption is the heat it puts out; the fuel it burns for that
+    -- is less by the burner's effectivity (heating tower: 40 MW of heat from 16 MW of fuel).
+    local effectivity = e.burner_prototype and e.burner_prototype.effectivity or 1
+    add(stats, "energy_usage", function(q) return e.get_max_energy_usage(q) * TICKS_PER_SECOND / effectivity end)
+    add(stats, "heat_output", function(q) return e.get_max_energy_usage(q) * TICKS_PER_SECOND end)
+    add(stats, "neighbour_bonus", function() return e.neighbour_bonus end)
+  elseif t ~= "accumulator" and not producer then -- accumulators: flow limits below
+    -- The game shows the drain as "Min. consumption" and includes it in "Max. consumption".
+    local drain
+    if e.electric_energy_source_prototype then
+      local ok, result = pcall(function()
+        local values = {}
+        for i, q in ipairs(qualities) do
+          values[i] = measure_entity(e.name, q, function(x) return x.electric_drain or 0 end) * TICKS_PER_SECOND
+        end
+        return values
+      end)
+      if ok then drain = result else errors[#errors + 1] = e.name .. " drain: " .. tostring(result) end
+    end
+    add(stats, "energy_usage", function(q, i)
+      return e.get_max_energy_usage(q) * TICKS_PER_SECOND + (drain and drain[i] or 0)
+    end)
+    add(stats, "drain", function(_, i) return drain and drain[i] end)
+  end
+  if t ~= "accumulator" then
     add(stats, "energy_production", function(q) return e.get_max_energy_production(q) * TICKS_PER_SECOND end)
+  end
+  -- Emissions are per joule of energy used; at full power that is the prototype's
+  -- emissions per minute (build-data checks this against data.raw).
+  local sources = { e.burner_prototype, e.fluid_energy_source_prototype, not producer and electric or nil }
+  for i = 1, 3 do
+    local source = sources[i]
+    for pollutant, per_joule in pairs(source and source.emissions_per_joule or {}) do
+      if per_joule > 0 then
+        add(stats, "pollution:" .. pollutant, function(q)
+          return per_joule * e.get_max_energy_usage(q) * TICKS_PER_SECOND * 60
+        end)
+      end
+    end
+  end
+  local burner_effectivity = e.burner_prototype and e.burner_prototype.effectivity or 1
+  local effectivity = burner_effectivity ~= 1 and burner_effectivity
+    or ((t == "generator" or t == "burner-generator") and e.effectivity ~= 1 and e.effectivity)
+  if effectivity then add(stats, "efficiency", function() return effectivity end) end
+  local heat = e.heat_buffer_prototype or e.heat_energy_source_prototype
+  if heat then add(stats, "max_temperature", function() return heat.max_temperature end) end
+  if t == "boiler" then
+    add(stats, "target_temperature", function() return e.target_temperature end)
+    local input, output
+    for _, box in pairs(e.fluidbox_prototypes) do
+      if box.filter and box.production_type == "output" then output = box.filter
+      elseif box.filter then input = box.filter end
+    end
+    if input and output then
+      -- Fluid heated per second at full power from its default temperature. Input and
+      -- output differ in heat capacity (2.1: water 2 kJ, steam 0.2 kJ per degree).
+      local function per_second(fluid, q)
+        return e.get_max_energy_usage(q) * TICKS_PER_SECOND
+          / (fluid.heat_capacity * (e.target_temperature - input.default_temperature))
+      end
+      add(stats, "fluid_consumption:" .. input.name, function(q) return per_second(input, q) end)
+      add(stats, "fluid_output:" .. output.name, function(q) return per_second(output, q) end)
+    end
+  end
+  if t == "generator" or t == "fusion-generator" or t == "fusion-reactor" then
+    local input, output
+    for _, box in pairs(e.fluidbox_prototypes) do
+      if box.filter and box.production_type == "output" then output = box.filter
+      elseif box.filter then input = box.filter end
+    end
+    local fluid = t == "fusion-reactor" and output or input
+    if fluid then
+      add(stats, (t == "fusion-reactor" and "fluid_output:" or "fluid_consumption:") .. fluid.name, function(q)
+        return e.get_fluid_usage_per_tick(q) * TICKS_PER_SECOND
+      end)
+    end
+  end
+  local receiver = e.effect_receiver
+  local base_productivity = receiver and receiver.base_effect and receiver.base_effect.productivity
+  if base_productivity and base_productivity ~= 0 then
+    add(stats, "base_productivity", function() return base_productivity end)
   end
   if t == "accumulator" then
     local source = e.electric_energy_source_prototype
@@ -192,7 +293,7 @@ local function entity_stats(e, stats)
   if t == "cargo-bay" then
     add(stats, "inventory_size_bonus", function(q) return e.get_inventory_size_bonus(q) end)
   end
-  if t == "storage-tank" or t == "fluid-wagon" then
+  if t == "storage-tank" or t == "fluid-wagon" or t == "pipe" or t == "pipe-to-ground" then
     add(stats, "fluid_capacity", function(q) return e.get_fluid_capacity(q) end)
   end
   if t == "pump" or t == "offshore-pump" then
@@ -202,13 +303,25 @@ local function entity_stats(e, stats)
     add(stats, "radar_coverage", function(q) return e.get_max_distance_of_nearby_sector_revealed(q) end)
     add(stats, "radar_scan", function(q) return e.get_max_distance_of_sector_revealed(q) end)
   end
-  if TURRETS[t] and e.attack_parameters then
+  if (TURRETS[t] or t == "artillery-wagon") and e.attack_parameters then
     local attack = e.attack_parameters
-    add(stats, "range", function(q) return attack.range * q.range_multiplier end)
+    local manual = e.manual_range_modifier
+    if manual and manual ~= 1 then
+      add(stats, "automatic_range", function(q) return attack.range * q.range_multiplier end)
+      add(stats, "manual_range", function(q) return attack.range * q.range_multiplier * manual end)
+    else
+      add(stats, "range", function(q) return attack.range * q.range_multiplier end)
+    end
+    add(stats, "min_range", function() return attack.min_range end)
     add(stats, "shooting_speed", function() return TICKS_PER_SECOND / attack.cooldown end)
+    add(stats, "energy_per_shot", function() return attack.ammo_type and attack.ammo_type.energy_consumption end)
+  end
+  if t == "lightning-attractor" then
+    add(stats, "range", function(q) return e.get_attraction_range_elongation(q) end)
   end
   if FLYING_ROBOTS[t] then
     add(stats, "robot_energy", function(q) return e.get_max_energy(q) end)
+    add(stats, "robot_speed", function() return e.speed * TICKS_PER_SECOND * 3.6 end)
   end
   if ROLLING_STOCK[t] then
     add(stats, "max_speed", function(q) return e.get_max_speed(q) * TICKS_PER_SECOND * 3.6 end)
@@ -237,8 +350,9 @@ local function equipment_stats(eq, stats)
       return measure_equipment(eq.name, q, function(x) return x.max_solar_power end) * TICKS_PER_SECOND
     end)
   elseif t == "generator-equipment" then
+    -- LuaEquipment.generator_power ignores quality; the grid total does not.
     add(stats, "power_output", function(q)
-      return measure_equipment(eq.name, q, function(x) return x.generator_power end) * TICKS_PER_SECOND
+      return measure_equipment(eq.name, q, function(_, grid) return grid.get_generator_energy(q.name) end) * TICKS_PER_SECOND
     end)
   end
   if t == "battery-equipment" then
@@ -249,8 +363,23 @@ local function equipment_stats(eq, stats)
   if t == "active-defense-equipment" and eq.attack_parameters then
     local attack = eq.attack_parameters
     add(stats, "range", function(q) return attack.range * q.range_multiplier end)
+    add(stats, "shooting_speed", function() return TICKS_PER_SECOND / attack.cooldown end)
+    add(stats, "energy_per_shot", function() return attack.ammo_type and attack.ammo_type.energy_consumption end)
   end
-  add(stats, "energy_consumption", function(q) return eq.get_energy_consumption(q) * TICKS_PER_SECOND end)
+  if t == "energy-shield-equipment" and (eq.energy_per_shield or 0) > 0 then
+    add(stats, "energy_per_hitpoint", function() return eq.energy_per_shield end)
+    add(stats, "recharge_speed", function(q)
+      return eq.get_energy_consumption(q) / eq.energy_per_shield * TICKS_PER_SECOND
+    end)
+  end
+  if t == "roboport-equipment" then
+    -- What the roboport adds to the wearer's logistic cell and network.
+    -- Construction area and robot limit only exist once the wearer's logistic cell is
+    -- set up, a tick later: see place_roboport_probes / on_tick below.
+    add(stats, "buffer_recharge_rate", function(q) return eq.get_energy_consumption(q) * TICKS_PER_SECOND end)
+  else
+    add(stats, "energy_consumption", function(q) return eq.get_energy_consumption(q) * TICKS_PER_SECOND end)
+  end
 end
 
 -- ------------------------------------------------------------- items
@@ -297,12 +426,82 @@ local function item_stats(item, stats)
     end)
   end
   add(stats, "spoil_time", function(q) return item.get_spoil_ticks(q) / TICKS_PER_SECOND end)
+  if t == "ammo" then
+    add(stats, "magazine_size", function() return item.magazine_size end)
+    local ammo = item.get_ammo_type()
+    if ammo and (ammo.range_modifier or 1) ~= 1 then
+      add(stats, "range_modifier", function() return ammo.range_modifier end)
+    end
+  end
+  if t == "capsule" then
+    local attack = item.capsule_action and item.capsule_action.attack_parameters
+    if attack and (attack.range or 0) > 0 then
+      add(stats, "range", function(q) return attack.range * q.range_multiplier end)
+    end
+  end
+  local tile = item.place_as_tile_result and item.place_as_tile_result.result
+  if tile and tile.walking_speed_modifier ~= 1 then
+    add(stats, "walking_speed", function() return tile.walking_speed_modifier end)
+  end
 end
+
+-- ------------------------------------------------------------- probes for on_tick
+
+--- One character per personal roboport item and quality, each wearing that roboport.
+local function place_roboport_probes()
+  local probes = {}
+  for name, item in pairs(prototypes.item) do
+    local equipment = item.place_as_equipment_result
+    if equipment and equipment.type == "roboport-equipment" then
+      for i, q in ipairs(qualities) do
+        local wearer = test_surface().create_entity({
+          name = "character", position = { -48 + 4 * #probes, 48 }, force = "player"
+        })
+        local armor = wearer.get_inventory(defines.inventory.character_armor)
+        armor.insert({ name = "mech-armor", quality = "legendary" })
+        local grid = armor[1].grid or armor[1].create_grid()
+        if not grid.put({ name = equipment.name, quality = q.name }) then
+          errors[#errors + 1] = name .. ": cannot place " .. q.name .. " probe"
+        end
+        probes[#probes + 1] = { item = name, index = i, wearer = wearer }
+      end
+    end
+  end
+  storage.roboport_probes = probes
+end
+
+script.on_event(defines.events.on_tick, function(event)
+  local probes = storage.roboport_probes
+  if not probes or storage.probed then return end
+  local ready = true
+  for _, probe in ipairs(probes) do
+    if not (probe.wearer.logistic_cell and probe.wearer.logistic_network) then ready = false end
+  end
+  if not ready and event.tick < 30 then return end
+  storage.probed = true
+  local roboports, tick_errors = {}, {}
+  for _, probe in ipairs(probes) do
+    local cell, network = probe.wearer.logistic_cell, probe.wearer.logistic_network
+    if cell and network then
+      local entry = roboports[probe.item] or { construction_area = {}, robot_limit = {} }
+      entry.construction_area[probe.index] = 2 * cell.construction_radius
+      entry.robot_limit[probe.index] = network.robot_limit
+      roboports[probe.item] = entry
+    else
+      tick_errors[#tick_errors + 1] = probe.item .. " (quality " .. probe.index .. "): no logistic cell at tick " .. event.tick
+    end
+  end
+  helpers.write_file(
+    "factoriopedia-export-tick.json",
+    helpers.table_to_json({ roboports = roboports, errors = tick_errors }),
+    false
+  )
+end)
 
 -- ------------------------------------------------------------- export
 
 script.on_init(function()
-  local item_weights, stats, errors = {}, {}, {}
+  local item_weights, stats = {}, {}
   for name, item in pairs(prototypes.item) do
     item_weights[name] = item.weight
     local list = {}
@@ -316,7 +515,30 @@ script.on_init(function()
   end
 
   local quality_list = {}
-  for _, q in ipairs(qualities) do quality_list[#quality_list + 1] = { name = q.name, level = q.level } end
+  for _, q in ipairs(qualities) do
+    quality_list[#quality_list + 1] = {
+      name = q.name,
+      level = q.level,
+      default_multiplier = q.default_multiplier,
+      range_multiplier = q.range_multiplier,
+      asteroid_collector_collection_radius_bonus = q.asteroid_collector_collection_radius_bonus,
+      logistic_cell_charging_energy_multiplier = q.logistic_cell_charging_energy_multiplier,
+      logistic_cell_charging_station_count_bonus = q.logistic_cell_charging_station_count_bonus,
+    }
+  end
+
+  -- Robots made by capsules have no item of their own.
+  local combat_robots = {}
+  for name, robot in pairs(prototypes.get_entity_filtered({ { filter = "type", type = { "combat-robot", "capture-robot" } } })) do
+    local list = {}
+    add(list, "health", function(q) return robot.get_max_health(q) end)
+    add(list, "robot_lifetime", function(q)
+      return measure_entity(name, q, function(x) return x.time_to_live end) / TICKS_PER_SECOND
+    end)
+    if #list > 0 then combat_robots[name] = list end
+  end
+
+  place_roboport_probes()
 
   helpers.write_file(
     "factoriopedia-export.json",
@@ -324,6 +546,7 @@ script.on_init(function()
       item_weights = item_weights,
       qualities = quality_list,
       stats = stats,
+      combat_robots = combat_robots,
       errors = errors,
     }),
     false

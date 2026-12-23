@@ -64,18 +64,43 @@ if (!existsSync(EXPORT_FILE)) {
 		`${EXPORT_FILE} is missing: run \`bun run dump\` again (dumps made before it existed lack it)`
 	);
 }
+type ExportedStat = { key: string; values: (number | string)[] };
+type ExportedQuality = {
+	name: string;
+	level: number;
+	default_multiplier: number;
+	range_multiplier: number;
+	asteroid_collector_collection_radius_bonus: number;
+	logistic_cell_charging_energy_multiplier: number;
+	logistic_cell_charging_station_count_bonus: number;
+};
 const exported = JSON.parse(readFileSync(EXPORT_FILE, 'utf8')) as {
 	item_weights: Record<string, number>;
-	qualities?: { name: string; level: number }[];
-	stats?: Record<string, { key: string; values: (number | string)[] }[]>;
+	qualities?: ExportedQuality[];
+	stats?: Record<string, ExportedStat[]>;
+	combat_robots?: Record<string, ExportedStat[]>;
 	errors?: string[] | Record<string, never>;
 };
-if (!exported.qualities || !exported.stats) {
-	throw new Error(`${EXPORT_FILE} has no quality stats: run \`bun run dump\` again`);
+if (!exported.qualities?.[0]?.default_multiplier || !exported.stats || !exported.combat_robots) {
+	throw new Error(`${EXPORT_FILE} is from an older export mod: run \`bun run dump\` again`);
 }
-if (Array.isArray(exported.errors) && exported.errors.length) {
-	console.warn('export mod errors:', exported.errors.join('; '));
+/** Values the export mod reads a few ticks into the map (personal roboports). */
+const EXPORT_TICK_FILE = join(DUMP, 'factoriopedia-export-tick.json');
+if (!existsSync(EXPORT_TICK_FILE)) {
+	throw new Error(`${EXPORT_TICK_FILE} is missing: run \`bun run dump\` again`);
 }
+const exportedTick = JSON.parse(readFileSync(EXPORT_TICK_FILE, 'utf8')) as {
+	roboports: Record<string, { construction_area: number[]; robot_limit: number[] }>;
+	errors?: string[] | Record<string, never>;
+};
+for (const [file, errors] of [
+	['export', exported.errors],
+	['export (tick)', exportedTick.errors]
+] as const) {
+	if (Array.isArray(errors) && errors.length)
+		console.warn(`${file} mod errors:`, errors.join('; '));
+}
+const QUALITIES = exported.qualities;
 const ROCKET_LIFT_WEIGHT: number = raw['utility-constants'].default.default_rocket_lift_weight;
 
 /** Items that fit in one rocket. The small epsilon absorbs float error in derived weights (1e6 / 3333.33...). */
@@ -159,11 +184,56 @@ function icon(dir: string, name: string): string {
 
 // ---------------------------------------------------------------- quality stats
 
+/** The game's tooltip labels (core.cfg [description]). */
+const DESC = loadCfgSection('description');
+function desc(key: string): string {
+	const label = DESC[key];
+	if (!label) throw new Error(`no [description] ${key} in the game locale`);
+	return label;
+}
+const damageTypes = loadLocale('damage-type').names;
+const fuelCategoryTitles = loadLocale('fuel-category').names;
+const pollutants = loadLocale('airborne-pollutant').names;
+
 /**
- * Stats exported by scripts/export-mod. Labels follow the game's tooltip strings
- * (core.cfg [description]) where it has one.
+ * Stats exported by scripts/export-mod, plus the ones build-data adds from data.raw.
+ * Labels follow the game's tooltip strings (core.cfg [description]) where it has one.
  */
 const STAT_DEFS: Record<string, { label: string; format: StatFormat }> = {
+	dimensions: { label: desc('dimensions'), format: 'text' },
+	mining_time: { label: desc('mining-time'), format: 'seconds' },
+	drain: { label: desc('min-energy-consumption'), format: 'power' },
+	heat_output: { label: desc('heat-output'), format: 'power' },
+	neighbour_bonus: { label: desc('neighbour-bonus'), format: 'percent' },
+	efficiency: { label: desc('effectivity'), format: 'percent' },
+	max_temperature: { label: desc('maximum-temperature'), format: 'celsius' },
+	target_temperature: { label: desc('target-temperature'), format: 'celsius' },
+	base_productivity: { label: desc('base-productivity'), format: 'signedPercent' },
+	automatic_range: { label: desc('automatic-range'), format: 'number' },
+	manual_range: { label: desc('manual-range'), format: 'number' },
+	min_range: { label: desc('min-range'), format: 'number' },
+	energy_per_shot: { label: desc('energy-per-shot'), format: 'energy' },
+	robot_speed: { label: desc('speed'), format: 'kmh' },
+	walking_speed: { label: desc('walking-speed'), format: 'percent' },
+	magazine_size: { label: desc('magazine-size'), format: 'number' },
+	range_modifier: { label: desc('range-modifier'), format: 'percent' },
+	energy_per_hitpoint: { label: desc('energy-to-recharge-one-shield'), format: 'energy' },
+	recharge_speed: { label: desc('recharge-speed'), format: 'perSecond' },
+	buffer_recharge_rate: { label: desc('buffer-recharge-rate'), format: 'power' },
+	construction_area: { label: desc('construction-area'), format: 'area' },
+	robot_limit: { label: desc('personal-roboport-max-robot-count'), format: 'number' },
+	charging_stations: { label: desc('robot-charging-stations'), format: 'number' },
+	robot_recharge_rate: { label: desc('robot-recharge-rate'), format: 'power' },
+	robot_lifetime: { label: desc('robot-lifetime'), format: 'seconds' },
+	collection_area: { label: desc('collection-area'), format: 'area' },
+	damage: { label: desc('damage'), format: 'text' },
+	area_of_effect_size: { label: desc('area-of-effect-size'), format: 'number' },
+	// The game nests this under the area of effect size; no label of its own.
+	area_damage: { label: 'Area damage', format: 'text' },
+	piercing_power: { label: desc('piercing-power'), format: 'number' },
+	heal: { label: desc('heal'), format: 'number' },
+	max_jumps: { label: desc('max-jumps'), format: 'number' },
+	creates: { label: desc('creates-number-entities-key'), format: 'text' },
 	module_speed: { label: 'Speed', format: 'signedPercent' },
 	module_productivity: { label: 'Productivity', format: 'signedPercent' },
 	module_consumption: { label: 'Energy consumption', format: 'signedPercent' },
@@ -217,14 +287,33 @@ const STAT_DEFS: Record<string, { label: string; format: StatFormat }> = {
 /** Engine values carry float noise (389999.9857 for 390 kW); keep 6 significant digits. */
 const tidy = (v: number | string) => (typeof v === 'number' ? +v.toPrecision(6) : v);
 
+/** Definition of an exported key; "pollution:<pollutant>" and "fluid_*:<fluid>" carry a name. */
+function statDef(key: string): { label: string; format: StatFormat } {
+	const [base, arg] = key.split(':');
+	if (arg !== undefined) {
+		const fluid = L.fluid.names[arg] ?? arg;
+		if (base === 'pollution') return { label: pollutants[arg] ?? arg, format: 'perMinute' };
+		if (base === 'fluid_consumption')
+			return { label: `${desc('fluid-consumption')} (${fluid})`, format: 'perSecond' };
+		if (base === 'fluid_output')
+			return { label: `${desc('fluid-output')} (${fluid})`, format: 'perSecond' };
+	}
+	const def = STAT_DEFS[key];
+	if (!def) throw new Error(`unknown stat "${key}" from the export mod: add it to STAT_DEFS`);
+	return def;
+}
+
+function toStats(list: ExportedStat[] | undefined): QualityStat[] {
+	return (list ?? []).map(({ key, values }) => ({
+		key,
+		...statDef(key),
+		values: values.map(tidy)
+	}));
+}
+
 function statsOf(item: string): QualityStat[] | undefined {
-	const list = exported.stats![item];
-	if (!list?.length) return undefined;
-	return list.map(({ key, values }) => {
-		const def = STAT_DEFS[key];
-		if (!def) throw new Error(`unknown stat "${key}" from the export mod: add it to STAT_DEFS`);
-		return { key, ...def, values: values.map(tidy) };
-	});
+	const list = toStats(exported.stats![item]);
+	return list.length ? list : undefined;
 }
 
 function cssColor(c: unknown): string {
@@ -233,7 +322,7 @@ function cssColor(c: unknown): string {
 	return `rgb(${Math.round(r * scale)} ${Math.round(g * scale)} ${Math.round(b * scale)})`;
 }
 
-const qualities: Quality[] = exported.qualities.map(({ name, level }) => {
+const qualities: Quality[] = QUALITIES.map(({ name, level }) => {
 	icon('quality', name);
 	return {
 		name,
@@ -312,11 +401,12 @@ for (const type of ITEM_TYPES) {
 			rocketCapacity: rocketCapacity(weight),
 			stats: statsOf(name),
 			fuelValue: p.fuel_value,
-			fuelCategories: arr(p.fuel_categories).length
-				? arr(p.fuel_categories)
+			fuelCategories: (arr<string>(p.fuel_categories).length
+				? arr<string>(p.fuel_categories)
 				: p.fuel_category
-					? [p.fuel_category]
-					: undefined,
+					? [p.fuel_category as string]
+					: undefined
+			)?.map((c) => fuelCategoryTitles[c] ?? c),
 			spoilTicks: p.spoil_ticks,
 			spoilResult: p.spoil_result,
 			burntResult: p.burnt_result,
@@ -388,6 +478,384 @@ for (const [type, protos] of Object.entries(raw)) {
 		if (item)
 			items[item].crafter = { speed: p.crafting_speed ?? 1, categories: p.crafting_categories };
 	}
+}
+
+// ---------------------------------------------------------------- stats from data.raw
+
+/** A single value or a list; Lua empty tables come out as {}, which hold nothing. */
+function list(v: unknown): Proto[] {
+	if (v == null) return [];
+	return (Array.isArray(v) ? v : [v]).filter(
+		(x) => x && typeof x === 'object' && Object.keys(x).length
+	);
+}
+
+const SI: Record<string, number> = { '': 1, k: 1e3, K: 1e3, M: 1e6, G: 1e9, T: 1e12 };
+/** "1000kW" -> 1e6 (W or J). */
+function parseEnergy(s: string | undefined): number | undefined {
+	const m = s?.match(/^([\d.]+)\s*([kKMGT]?)[WJ]$/);
+	return m ? Number(m[1]) * SI[m[2]] : undefined;
+}
+
+const fmtPlain = (v: number) =>
+	(+v.toPrecision(6)).toLocaleString('en-US', { maximumFractionDigits: 3 });
+
+/** Entity and equipment prototypes by name (item, recipe and other prototypes share names). */
+const NOT_ENTITY = new Set([
+	...ITEM_TYPES,
+	'recipe',
+	'technology',
+	'fluid',
+	'tile',
+	'item-group',
+	'item-subgroup'
+]);
+const entityProtos: Record<string, Proto> = {};
+const equipmentProtos: Record<string, Proto> = {};
+for (const [type, protos] of Object.entries(raw)) {
+	if (NOT_ENTITY.has(type)) continue;
+	for (const [name, p] of Object.entries(protos)) {
+		if (!p || typeof p !== 'object') continue;
+		if (type.endsWith('-equipment')) equipmentProtos[name] = p;
+		else if (p.collision_box || p.selection_box || p.max_health) entityProtos[name] ??= p;
+	}
+}
+
+interface Hit {
+	amount: number;
+	type: string;
+	/** Applied to everything in an area rather than to the target. */
+	area: boolean;
+	/** Copies per use, e.g. 12 shotgun pellets. */
+	count: number;
+}
+interface Attack {
+	hits: Hit[];
+	heal: number;
+	piercing: number;
+	areaSize: number;
+	maxJumps: number;
+	creates: { entity: string; count: number }[];
+}
+
+const MAX_TRIGGER_DEPTH = 12;
+
+/** Where in the trigger tree a walk is. */
+interface WalkContext {
+	area: boolean;
+	count: number;
+	/** Damage multiplier: the attack's damage_modifier. */
+	scale: number;
+	depth: number;
+}
+
+/**
+ * Collects what an attack does by following its trigger tree the way the game's
+ * tooltip does: through projectiles, streams, beams, chains, smoke clouds and the
+ * combat robots it creates, skipping what the game hides (show_in_tooltip = false).
+ */
+function walkAction(action: unknown, out: Attack, ctx: WalkContext): void {
+	if (ctx.depth > MAX_TRIGGER_DEPTH) return;
+	for (const trigger of list(action)) {
+		if (trigger.show_in_tooltip === false) continue;
+		const next = { ...ctx, count: ctx.count * (trigger.repeat_count ?? 1), depth: ctx.depth + 1 };
+		// An area hits what is in it; one that only spawns projectiles from the target
+		// outwards (an atomic bomb's waves) still covers that area. Projectiles spawned
+		// around the shooter (shotgun pellets) are just a spread.
+		if (
+			trigger.type === 'area' &&
+			(trigger.target_entities !== false || trigger.trigger_from_target)
+		) {
+			next.area = true;
+			out.areaSize = Math.max(out.areaSize, trigger.radius ?? 0);
+		}
+		if (trigger.type === 'cluster') next.count *= trigger.cluster_count ?? 1;
+		for (const delivery of list(trigger.action_delivery)) walkDelivery(delivery, out, next);
+	}
+}
+
+function walkDelivery(d: Proto, out: Attack, ctx: WalkContext): void {
+	switch (d.type) {
+		case 'instant':
+			walkEffects(d.target_effects, out, ctx, true);
+			walkEffects(d.source_effects, out, ctx, false);
+			break;
+		case 'projectile':
+		case 'artillery': {
+			const p = raw.projectile?.[d.projectile] ?? raw['artillery-projectile']?.[d.projectile];
+			if (!p) break;
+			out.piercing = Math.max(out.piercing, p.piercing_damage ?? 0);
+			walkAction(p.action, out, ctx);
+			walkAction(p.final_action, out, ctx);
+			break;
+		}
+		case 'stream': {
+			const stream = raw.stream?.[d.stream];
+			if (stream) {
+				walkAction(stream.initial_action, out, ctx);
+				walkAction(stream.action, out, ctx);
+			}
+			break;
+		}
+		case 'beam':
+			// One hit per shot (the beams have action_triggered_automatically = false).
+			walkAction(raw.beam?.[d.beam]?.action, out, ctx);
+			break;
+		case 'chain': {
+			// Each jump hits one more target for the same damage; only the jumps are new.
+			const chain = raw['chain-active-trigger']?.[d.chain];
+			if (chain) out.maxJumps = Math.max(out.maxJumps, chain.max_jumps ?? 0);
+			break;
+		}
+		case 'delayed':
+			walkAction(raw['delayed-active-trigger']?.[d.delayed_trigger]?.action, out, ctx);
+			break;
+	}
+}
+
+function walkEffects(v: unknown, out: Attack, ctx: WalkContext, onTarget: boolean): void {
+	for (const e of list(v)) {
+		if (e.show_in_tooltip === false) continue;
+		switch (e.type) {
+			case 'damage': {
+				// Damage in source effects hits the shooter itself (a land mine's self-destruct).
+				if (!onTarget) break;
+				const amount: number = (e.damage?.amount ?? 0) * ctx.scale;
+				if (amount < 0) out.heal += -amount;
+				else if (amount > 0)
+					out.hits.push({ amount, type: e.damage.type, area: ctx.area, count: ctx.count });
+				break;
+			}
+			case 'nested-result':
+				walkAction(e.action, out, ctx);
+				break;
+			case 'create-entity':
+			case 'create-smoke': {
+				const robot = raw['combat-robot']?.[e.entity_name] ?? raw['capture-robot']?.[e.entity_name];
+				if (robot) {
+					out.creates.push({
+						entity: e.entity_name,
+						count: ctx.count * Math.max(1, list(e.offsets).length)
+					});
+					const attack = robot.attack_parameters;
+					walkAction(attack?.ammo_type?.action, out, {
+						area: false,
+						count: 1,
+						scale: attack?.damage_modifier ?? 1,
+						depth: ctx.depth
+					});
+				}
+				const smoke = raw['smoke-with-trigger']?.[e.entity_name];
+				if (smoke) walkAction(smoke.action, out, ctx);
+				break;
+			}
+		}
+	}
+}
+
+/** What one use of `attack` (attack parameters, or an ammo type alone) does. */
+function attackOf(
+	attack: Proto | undefined,
+	ammoType: unknown = attack?.ammo_type
+): Attack | undefined {
+	// Ammo can list one ammo type per source (default, vehicle...): the default one.
+	const types = list(ammoType);
+	const ammo = types.find((t) => !t.source_type || t.source_type === 'default') ?? types[0];
+	if (!ammo) return undefined;
+	const out: Attack = { hits: [], heal: 0, piercing: 0, areaSize: 0, maxJumps: 0, creates: [] };
+	walkAction(ammo.action, out, {
+		area: false,
+		count: 1,
+		scale: attack?.damage_modifier ?? 1,
+		depth: 0
+	});
+	return out.hits.length || out.heal || out.areaSize || out.creates.length ? out : undefined;
+}
+
+/** "1,000 Physical + 100 Explosion", "1,000 × 100 Explosion + 1,000 × 400 Explosion". */
+function hitText(hits: Hit[], multiplier: number): string {
+	return hits
+		.map(
+			(h) =>
+				`${h.count > 1 ? `${fmtPlain(h.count)} × ` : ''}${fmtPlain(h.amount * multiplier)} ${damageTypes[h.type] ?? h.type}`
+		)
+		.join(' + ');
+}
+
+function row(key: string, values: (number | string)[]): QualityStat {
+	return { key, ...statDef(key), values: values.map(tidy) };
+}
+const perQuality = (fn: (q: ExportedQuality) => number | string) => QUALITIES.map(fn);
+
+/**
+ * Rows for an attack. Ammo, capsules and land mines deal more damage at higher
+ * quality (the quality's default multiplier, as the game shows); turrets and
+ * equipment with built-in ammo do not.
+ */
+function attackStats(attack: Attack, scaled: boolean): QualityStat[] {
+	const m = (q: ExportedQuality) => (scaled ? q.default_multiplier : 1);
+	const out: QualityStat[] = [];
+	const direct = attack.hits.filter((h) => !h.area);
+	const inArea = attack.hits.filter((h) => h.area);
+	if (direct.length)
+		out.push(
+			row(
+				'damage',
+				perQuality((q) => hitText(direct, m(q)))
+			)
+		);
+	if (attack.areaSize)
+		out.push(
+			row(
+				'area_of_effect_size',
+				perQuality(() => attack.areaSize)
+			)
+		);
+	if (inArea.length)
+		out.push(
+			row(
+				'area_damage',
+				perQuality((q) => hitText(inArea, m(q)))
+			)
+		);
+	if (attack.piercing)
+		out.push(
+			row(
+				'piercing_power',
+				perQuality(() => attack.piercing)
+			)
+		);
+	if (attack.heal)
+		out.push(
+			row(
+				'heal',
+				perQuality((q) => attack.heal * m(q))
+			)
+		);
+	if (attack.maxJumps)
+		out.push(
+			row(
+				'max_jumps',
+				perQuality(() => attack.maxJumps)
+			)
+		);
+	for (const c of attack.creates) {
+		out.push(
+			row(
+				'creates',
+				perQuality(() =>
+					fill(
+						desc('creates-number-entities-value'),
+						fmtPlain(c.count),
+						L.entity.names[c.entity] ?? c.entity
+					)
+				)
+			)
+		);
+		out.push(...toStats(exported.combat_robots![c.entity]));
+	}
+	return out;
+}
+
+/** Stats the export mod cannot give, from data.raw and the quality prototypes. */
+function extraStats(item: Item, p: Proto): QualityStat[] {
+	const out: QualityStat[] = [];
+	const entity = p.place_result ? entityProtos[p.place_result] : undefined;
+	const equipment = p.place_as_equipment_result
+		? equipmentProtos[p.place_as_equipment_result]
+		: undefined;
+
+	let attack: Attack | undefined;
+	let scaled = true;
+	if (item.type === 'ammo') attack = attackOf(undefined, p.ammo_type);
+	else if (item.type === 'capsule') attack = attackOf(p.capsule_action?.attack_parameters);
+	else if (entity?.type === 'land-mine') attack = attackOf(undefined, { action: entity.action });
+	else if (entity?.type === 'electric-turret' || equipment?.type === 'active-defense-equipment') {
+		attack = attackOf((entity ?? equipment)!.attack_parameters);
+		scaled = false;
+	}
+	if (attack) out.push(...attackStats(attack, scaled));
+
+	if (equipment?.type === 'roboport-equipment') {
+		const probed = exportedTick.roboports[item.name];
+		if (!probed) throw new Error(`no roboport probe for ${item.name} in ${EXPORT_TICK_FILE}`);
+		out.push(row('construction_area', probed.construction_area));
+		out.push(row('robot_limit', probed.robot_limit));
+		const stations = equipment.charging_station_count ?? 0;
+		const byQuality = Boolean(equipment.charging_station_count_affected_by_quality);
+		out.push(
+			row(
+				'charging_stations',
+				perQuality((q) => stations + (byQuality ? q.logistic_cell_charging_station_count_bonus : 0))
+			)
+		);
+		const charging = parseEnergy(equipment.charging_energy);
+		if (charging)
+			out.push(
+				row(
+					'robot_recharge_rate',
+					perQuality((q) => charging * q.logistic_cell_charging_energy_multiplier)
+				)
+			);
+	}
+	if (entity?.type === 'asteroid-collector' && entity.collection_radius) {
+		out.push(
+			row(
+				'collection_area',
+				perQuality(
+					(q) => 2 * (entity.collection_radius + q.asteroid_collector_collection_radius_bonus)
+				)
+			)
+		);
+	}
+	if (entity?.type === 'lightning-attractor' && entity.efficiency) {
+		out.push(
+			row(
+				'efficiency',
+				perQuality(() => entity.efficiency)
+			)
+		);
+	}
+	return out;
+}
+
+/** Resistances of the placed entity, or of the item itself (armor). */
+function resistancesOf(p: Proto): Item['resistances'] {
+	const source = p.place_result ? entityProtos[p.place_result] : p;
+	const list_ = arr(source?.resistances)
+		.filter((r) => r.decrease || r.percent)
+		.map((r) => ({
+			type: r.type as string,
+			title: damageTypes[r.type] ?? r.type,
+			decrease: r.decrease ?? 0,
+			percent: (r.percent ?? 0) / 100
+		}));
+	return list_.length ? list_ : undefined;
+}
+
+/** The export mod derives pollution from emissions per joule; it must match the prototype's per minute. */
+function checkPollution(item: Item, p: Proto): void {
+	const entity = p.place_result ? entityProtos[p.place_result] : undefined;
+	const expected =
+		entity?.energy_source?.emissions_per_minute ?? entity?.burner?.emissions_per_minute;
+	for (const s of item.stats ?? []) {
+		if (!s.key.startsWith('pollution:')) continue;
+		const want = expected?.[s.key.slice('pollution:'.length)];
+		if (
+			typeof want !== 'number' ||
+			Math.abs((s.values[0] as number) - want) > 1e-3 * Math.abs(want)
+		) {
+			console.warn(`pollution of ${item.name}: export says ${s.values[0]}, data.raw says ${want}`);
+		}
+	}
+}
+
+for (const it of Object.values(items)) {
+	const p = ITEM_TYPES.map((t) => raw[t]?.[it.name]).find(Boolean)!;
+	const extra = extraStats(it, p);
+	if (extra.length) it.stats = [...(it.stats ?? []), ...extra];
+	it.resistances = resistancesOf(p);
+	checkPollution(it, p);
 }
 
 // ---------------------------------------------------------------- surfaces

@@ -12,9 +12,13 @@
  *   process apart from the user's game).
  * - Finally creates a throwaway map (--create) with the helper mod in
  *   scripts/export-mod, which writes values the game only computes at runtime
- *   (derived item weights) to factoriopedia-export.json.
+ *   (derived item weights, per-quality stats) to factoriopedia-export.json, then
+ *   runs that map for a few ticks (--benchmark) for the values that only exist
+ *   after the first tick (factoriopedia-export-tick.json).
  *
  * Env: FACTORIO_DIR (WSL path to the Factorio install).
+ * Flag: --export-only runs only the helper mod steps and replaces only their two
+ * files in ./dump (for work on the helper mod).
  */
 import { $ } from 'bun';
 import {
@@ -36,8 +40,11 @@ const MODS = ['base', 'elevated-rails', 'quality', 'recycler', 'space-age'];
 /** Helper mod (scripts/export-mod) that exports runtime-computed values. */
 const EXPORT_MOD = 'factoriopedia-export';
 const EXPORT_FILE = `${EXPORT_MOD}.json`;
+/** Written by the helper mod's on_tick, when the created map runs under --benchmark. */
+const EXPORT_TICK_FILE = `${EXPORT_MOD}-tick.json`;
 const OUT = resolve(import.meta.dir, '../dump');
 const STEP_TIMEOUT_MS = 10 * 60 * 1000;
+const EXPORT_ONLY = process.argv.includes('--export-only');
 
 async function factorioRunning(): Promise<boolean> {
 	const out = await $`tasklist.exe /FI "IMAGENAME eq factorio.exe" /NH`.quiet().nothrow().text();
@@ -67,6 +74,9 @@ async function main() {
 	if (!existsSync(EXE)) throw new Error(`factorio.exe not found: ${EXE}`);
 	if (await factorioRunning()) {
 		throw new Error('Factorio is running. Close the game before dumping data.');
+	}
+	if (EXPORT_ONLY && !existsSync(join(OUT, 'info.json'))) {
+		throw new Error('--export-only needs an existing full dump: run `bun run dump` first');
 	}
 
 	const baseInfo = await Bun.file(join(FACTORIO_DIR, 'data/base/info.json')).json();
@@ -122,12 +132,14 @@ async function main() {
 
 	const args = ['-c', `${winRoot}\\config\\config.ini`, '--mod-directory', `${winRoot}\\mods`];
 	const logFile = join(root, 'write/factorio-current.log');
-	const steps: [flag: string, ...rest: string[]][] = [
-		['--dump-data'],
-		['--dump-prototype-locale'],
-		['--dump-icon-sprites'],
-		['--create', `${winRoot}\\write\\export.zip`]
+	const save = `${winRoot}\\write\\export.zip`;
+	const exportSteps: [flag: string, ...rest: string[]][] = [
+		['--create', save],
+		['--benchmark', save, '--benchmark-ticks', '60']
 	];
+	const steps: [flag: string, ...rest: string[]][] = EXPORT_ONLY
+		? exportSteps
+		: [['--dump-data'], ['--dump-prototype-locale'], ['--dump-icon-sprites'], ...exportSteps];
 	for (const step of steps) {
 		console.log(`> factorio.exe ${step.join(' ')}`);
 		await $`${EXE} ${args} ${step}`.quiet().nothrow();
@@ -135,10 +147,19 @@ async function main() {
 	}
 
 	const scriptOutput = join(root, 'write/script-output');
-	for (const f of ['data-raw-dump.json', EXPORT_FILE]) {
+	const required = EXPORT_ONLY
+		? [EXPORT_FILE, EXPORT_TICK_FILE]
+		: ['data-raw-dump.json', EXPORT_FILE, EXPORT_TICK_FILE];
+	for (const f of required) {
 		if (!existsSync(join(scriptOutput, f))) {
 			throw new Error(`${f} was not written, see ${join(root, 'write/factorio-current.log')}`);
 		}
+	}
+
+	if (EXPORT_ONLY) {
+		for (const f of required) copyFileSync(join(scriptOutput, f), join(OUT, f));
+		console.log(`done: ${required.map((f) => join(OUT, f)).join(', ')}`);
+		return;
 	}
 
 	rmSync(OUT, { recursive: true, force: true });

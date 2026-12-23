@@ -132,6 +132,10 @@ export function fmtStat(format: StatFormat, v: number | string): string {
 			return `${fmtNumber(v)}×${fmtNumber(v)}`;
 		case 'perSecond':
 			return `${fmtNumber(v)}/s`;
+		case 'perMinute':
+			return `${fmtNumber(v)}/m`;
+		case 'celsius':
+			return `${fmtNumber(v)} °C`;
 		case 'degPerSecond':
 			return `${fmtNumber(Math.round(v * 10) / 10)}°/s`;
 		case 'chunks':

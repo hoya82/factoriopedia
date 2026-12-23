@@ -88,7 +88,10 @@ export interface Item {
 	rocketCapacity?: number;
 	/** Stats of the item, the entity it places or the equipment it becomes, per quality. */
 	stats?: QualityStat[];
+	/** Resistances of the entity it places, or of the armor itself. */
+	resistances?: Resistance[];
 	fuelValue?: string;
+	/** Fuel category names as the game shows them ("Burnable fuel"). */
 	fuelCategories?: string[];
 	spoilTicks?: number;
 	spoilResult?: string;
@@ -175,11 +178,23 @@ export type StatFormat =
 	| 'energy'
 	| 'area'
 	| 'perSecond'
+	| 'perMinute'
+	| 'celsius'
 	| 'degPerSecond'
 	| 'chunks'
 	| 'kmh'
 	| 'seconds'
 	| 'text';
+
+export interface Resistance {
+	/** Damage type. */
+	type: string;
+	title: string;
+	/** Flat reduction per hit. */
+	decrease: number;
+	/** Fraction of the rest that is absorbed (0..1). */
+	percent: number;
+}
 
 /** One stat with a value per quality, in the order of Pedia.qualities. */
 export interface QualityStat {

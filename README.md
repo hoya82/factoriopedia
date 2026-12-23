@@ -20,7 +20,8 @@ bun run data   # ./dump → src/lib/generated/*.json, static/icons/**
 
 - `dump`는 임시 config(`-c`)와 임시 mod 디렉토리로 factorio.exe를 실행하므로 `%APPDATA%\Factorio`의 설정·세이브·모드 목록은 건드리지 않는다. 설치 경로가 다르면 `FACTORIO_DIR`(WSL 경로)를 지정한다.
 - Steam 판은 "Steam requires game restart"를 출력하고 바로 종료한 뒤 Steam이 같은 인자로 다시 실행할 수 있다. 스크립트는 로그를 보고 각 단계가 끝날 때까지 기다린다.
-- 마지막 단계에서 보조 모드(`scripts/export-mod`, 임시 mod 디렉토리에만 설치)를 켜고 `--create`로 버릴 맵을 하나 만든다. 게임이 런타임에야 계산하는 값을 `dump/factoriopedia-export.json`으로 받는다. 레시피에서 유도되는 아이템 무게(로켓 적재량 계산용)와, 아이템·건물·장비의 품질별 수치(Normal~Legendary)이다.
+- 마지막 두 단계에서 보조 모드(`scripts/export-mod`, 임시 mod 디렉토리에만 설치)를 켜고 `--create`로 버릴 맵을 하나 만든다. 게임이 런타임에야 계산하는 값을 `dump/factoriopedia-export.json`으로 받는다. 레시피에서 유도되는 아이템 무게(로켓 적재량 계산용)와, 아이템·건물·장비의 품질별 수치(Normal~Legendary)이다. 첫 틱 이후에야 생기는 값(개인 로보포트의 로봇 수 제한·건설 범위)은 그 맵을 `--benchmark`로 몇 틱 돌려 `dump/factoriopedia-export-tick.json`으로 받는다.
+- 보조 모드만 고쳤을 때는 `bun scripts/dump-game-data.ts --export-only`로 마지막 두 단계만 다시 돌릴 수 있다(약 30초). 앞 단계의 덤프가 `./dump`에 있어야 한다.
 - `data`에는 ImageMagick(`mogrify`, WebP 지원)이 필요하다.
 
 생성물(`src/lib/generated`, `static/icons`)은 커밋 대상이다. 게임 없이도 사이트를 빌드할 수 있게 하기 위해서다.

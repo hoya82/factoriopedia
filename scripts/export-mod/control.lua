@@ -580,8 +580,98 @@ local function read_reactor_probes(tick, tick_errors)
   return out
 end
 
+--- One space platform per thruster type and quality, pushed from rest by a single full
+--- thruster of that quality toward a neighbouring space location.
+local function place_thruster_probes()
+  local probes = {}
+  local connection
+  for _, c in pairs(prototypes.space_connection) do connection = connection or c end
+  local starter = prototypes.item["space-platform-starter-pack"]
+  if not (connection and starter) then return probes end
+  -- A platform only takes a schedule to places its force has unlocked.
+  game.forces.player.unlock_space_location(connection.from.name)
+  game.forces.player.unlock_space_location(connection.to.name)
+  local found = prototypes.get_entity_filtered({ { filter = "type", type = "thruster" } })
+  for name, thruster in pairs(found) do
+    local fluids = {}
+    for _, box in ipairs(thruster.fluidbox_prototypes) do
+      if box.filter then fluids[#fluids + 1] = box.filter.name end
+    end
+    for i, q in ipairs(qualities) do
+      local platform = game.forces.player.create_space_platform({
+        name = "factoriopedia-" .. name .. "-" .. q.name,
+        planet = connection.from.name,
+        starter_pack = starter.name,
+      })
+      platform.apply_starter_pack()
+      local s = platform.surface
+      -- Foundation down to y = 10; the thruster's exhaust needs empty space below it.
+      local tiles = {}
+      for x = -8, 7 do
+        for y = -8, 9 do tiles[#tiles + 1] = { name = "space-platform-foundation", position = { x, y } } end
+      end
+      s.set_tiles(tiles)
+      local e = s.create_entity({
+        name = name, quality = q.name, position = { 0, 10 - thruster.tile_height / 2 }, force = "player"
+      })
+      if not e then error("cannot create " .. name .. " on a platform") end
+      for _, fluid in ipairs(fluids) do e.insert_fluid({ name = fluid, amount = 1e6 }) end
+      platform.schedule = { current = 1, records = { { station = connection.to.name } } }
+      platform.paused = false
+      probes[#probes + 1] = { name = name, index = i, platform = platform, entity = e, fluid = fluids[1] }
+    end
+  end
+  storage.thruster_probes = probes
+end
+
+--- Thrust that gives a platform of `weight` at `speed` the acceleration it gets in a tick,
+--- by inverting the game's acceleration expression (linear in thrust). This is the
+--- engine's own thrust value, per tick; the tooltip shows it in other units.
+local function thrust_from(speed, acceleration, weight)
+  local expression = prototypes.utility_constants.space_platform_acceleration_expression
+  local function at(thrust)
+    return helpers.evaluate_expression(expression, { speed = speed, thrust = thrust, weight = weight, width = 0, height = 0 })
+  end
+  local base = at(0)
+  return (acceleration - base) / (at(1e9) - base) * 1e9
+end
+
+--- Reads each thruster probe's platform speed. Thrust is taken from the first tick that
+--- starts moving, where drag is smallest, while the thruster is full (maximum performance).
+local function step_thruster_probes()
+  for _, probe in ipairs(storage.thruster_probes or {}) do
+    local now = { speed = probe.platform.speed, weight = probe.platform.weight }
+    local before = probe.last
+    if not probe.thrust and before and before.speed > 0 then
+      probe.thrust = thrust_from(before.speed, now.speed - before.speed, before.weight)
+    end
+    probe.last = now
+  end
+end
+
+--- Per thruster type and quality: its thrust (engine units, see thrust_from) and the
+--- fuel it burns per second since FUEL_TICK, both at maximum performance.
+local function read_thruster_probes(tick, tick_errors)
+  local out = {}
+  local seconds = (tick - storage.fuel_tick) / TICKS_PER_SECOND
+  for _, probe in ipairs(storage.thruster_probes) do
+    local entry = out[probe.name] or { thrust = {}, fluid_usage = {} }
+    if probe.platform.state ~= defines.space_platform_state.on_the_path then
+      tick_errors[#tick_errors + 1] = probe.name .. " (quality " .. probe.index .. "): platform state " .. probe.platform.state
+    end
+    if not probe.thrust then
+      tick_errors[#tick_errors + 1] = probe.name .. " (quality " .. probe.index .. "): platform did not move"
+    end
+    entry.thrust[probe.index] = probe.thrust or 0
+    entry.fluid_usage[probe.index] = (probe.fluid_at_start - probe.entity.get_fluid_count(probe.fluid)) / seconds
+    out[probe.name] = entry
+  end
+  return out
+end
+
 script.on_event(defines.events.on_tick, function(event)
   if storage.probed then return end
+  step_thruster_probes()
   if not storage.fuel_tick and event.tick >= FUEL_TICK then
     storage.fuel_tick = event.tick
     for _, reactor in pairs(storage.reactor_probes) do
@@ -591,6 +681,9 @@ script.on_event(defines.events.on_tick, function(event)
           layout.fuel[i] = e.burner.currently_burning and e.burner.remaining_burning_fuel or nil
         end
       end
+    end
+    for _, probe in ipairs(storage.thruster_probes or {}) do
+      probe.fluid_at_start = probe.entity.get_fluid_count(probe.fluid)
     end
   end
   if event.tick < PROBE_TICK then return end
@@ -608,9 +701,10 @@ script.on_event(defines.events.on_tick, function(event)
     end
   end
   local reactors = read_reactor_probes(event.tick, tick_errors)
+  local thrusters = read_thruster_probes(event.tick, tick_errors)
   helpers.write_file(
     "factoriopedia-export-tick.json",
-    helpers.table_to_json({ roboports = roboports, reactors = reactors, errors = tick_errors }),
+    helpers.table_to_json({ roboports = roboports, reactors = reactors, thrusters = thrusters, errors = tick_errors }),
     false
   )
 end)
@@ -657,6 +751,7 @@ script.on_init(function()
 
   place_roboport_probes()
   place_reactor_probes()
+  place_thruster_probes()
 
   helpers.write_file(
     "factoriopedia-export.json",

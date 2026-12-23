@@ -109,9 +109,14 @@ type ReactorProbe = {
 const exportedTick = JSON.parse(readFileSync(EXPORT_TICK_FILE, 'utf8')) as {
 	roboports: Record<string, { construction_area: number[]; robot_limit: number[] }>;
 	reactors?: Record<string, ReactorProbe>;
+	/**
+	 * Thrusters flown full from rest, per quality: the engine's thrust (per tick, the value
+	 * the platform acceleration expression takes) and the fuel burnt per second.
+	 */
+	thrusters?: Record<string, { thrust: number[]; fluid_usage: number[] }>;
 	errors?: string[] | Record<string, never>;
 };
-if (!exportedTick.reactors) {
+if (!exportedTick.reactors || !exportedTick.thrusters) {
 	throw new Error(`${EXPORT_TICK_FILE} is from an older export mod: run \`bun run dump\` again`);
 }
 for (const [file, errors] of [
@@ -255,6 +260,7 @@ const STAT_DEFS: Record<string, { label: string; format: StatFormat }> = {
 	heal: { label: desc('heal'), format: 'number' },
 	max_jumps: { label: desc('max-jumps'), format: 'number' },
 	creates: { label: desc('creates-number-entities-key'), format: 'text' },
+	thrust: { label: desc('thrust'), format: 'text' },
 	module_speed: { label: 'Speed', format: 'signedPercent' },
 	module_productivity: { label: 'Productivity', format: 'signedPercent' },
 	module_consumption: { label: 'Energy consumption', format: 'signedPercent' },
@@ -829,6 +835,7 @@ function extraStats(item: Item, p: Proto): QualityStat[] {
 			)
 		);
 	}
+	if (entity?.type === 'thruster') out.push(...thrusterStats(entity));
 	if (entity?.type === 'lightning-attractor' && entity.efficiency) {
 		out.push(
 			row(
@@ -838,6 +845,63 @@ function extraStats(item: Item, p: Proto): QualityStat[] {
 		);
 	}
 	return out;
+}
+
+/**
+ * Thrust shown in the tooltip: the engine's per-tick thrust × 60 × 1000. No API gives the
+ * tooltip value; this factor gives the wiki's 0.6–6.12 GN for a normal thruster.
+ */
+const THRUST_DISPLAY = 60 * 1000;
+
+/** "0.6–6.12 G" style range, both ends in the unit prefix of the larger one. */
+function siRange(min: number, max: number, unit: string): string {
+	const prefixes = ['', 'k', 'M', 'G', 'T'];
+	let i = 0;
+	while (max / 1000 ** i >= 1000 && i < prefixes.length - 1) i++;
+	const f = (v: number) => fmtPlain(+(v / 1000 ** i).toFixed(2));
+	return `${f(min)}–${f(max)} ${prefixes[i]}${unit}`;
+}
+
+/**
+ * A thruster's fuel use and thrust from its emptiest (fill level up to min_performance)
+ * to fullest performance. Each unit of both fluids gives their fuel values at the point's
+ * efficiency. The fuel use at full performance is measured per quality on a flying
+ * platform (scripts/export-mod), which also checks that thrust follows this rule.
+ */
+function thrusterStats(entity: Proto): QualityStat[] {
+	const probe = exportedTick.thrusters![entity.name];
+	if (!probe) throw new Error(`no thruster probe for ${entity.name} in ${EXPORT_TICK_FILE}`);
+	const { min_performance: low, max_performance: high } = entity;
+	const fluids = [entity.fuel_fluid_box.filter, entity.oxidizer_fluid_box.filter] as string[];
+	const energy = fluids.reduce((sum, f) => sum + parseEnergy(raw.fluid[f].fuel_value)!, 0);
+	const maxUse = probe.fluid_usage.map(tidy) as number[];
+	const minUse = maxUse.map((u) => (u * low.fluid_usage) / high.fluid_usage);
+	maxUse.forEach((u, q) => {
+		const want = (u / 60) * high.effectivity * energy;
+		if (Math.abs(probe.thrust[q] - want) > 0.01 * want) {
+			console.warn(
+				`thruster probe ${entity.name} (quality ${q}): thrust ${probe.thrust[q]}, expected ${want}`
+			);
+		}
+	});
+	return [
+		...fluids.map((f) =>
+			row(
+				`fluid_consumption:${f}`,
+				maxUse.map((u, q) => `${fmtPlain(+minUse[q].toFixed(2))}–${fmtPlain(u)}/s`)
+			)
+		),
+		row(
+			'thrust',
+			maxUse.map((u, q) =>
+				siRange(
+					(minUse[q] / 60) * low.effectivity * energy * THRUST_DISPLAY,
+					(u / 60) * high.effectivity * energy * THRUST_DISPLAY,
+					'N'
+				)
+			)
+		)
+	];
 }
 
 /** Resistances of the placed entity, or of the item itself (armor). */

@@ -67,6 +67,9 @@
 	tbody th {
 		color: var(--c-heading);
 		font-weight: 600;
+		/* Long labels (steam notes) wrap rather than push the values out of view. */
+		white-space: normal;
+		min-width: 10em;
 	}
 	tbody tr + tr {
 		border-top: 1px solid rgb(255 255 255 / 0.06);

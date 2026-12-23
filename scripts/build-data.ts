@@ -1150,6 +1150,81 @@ for (const [name, p] of Object.entries(raw.recipe)) {
 	}
 }
 
+// ---------------------------------------------------------------- steam notes
+
+/**
+ * Worked numbers on the steam page, which has several sources: what a full fluid wagon
+ * or storage tank of turbine steam is worth, and how many steam turbines one machine
+ * making steam by recipe feeds. Every machine and container in a quality column is of
+ * that quality; no modules or beacons.
+ */
+function steamNotes(): Item['notes'] {
+	const steam = raw.fluid.steam;
+	const turbine = entityProtos['steam-turbine'];
+	const temperature: number = turbine.maximum_temperature;
+	const heatCapacity = parseEnergy(steam.heat_capacity)!;
+	// A steam turbine makes heat capacity × degrees above the default temperature per unit.
+	const perUnit =
+		heatCapacity * (temperature - steam.default_temperature) * (turbine.effectivity ?? 1);
+	const usage = exportedValues('steam-turbine', 'fluid_consumption:steam');
+	const turbines = `${items['steam-turbine'].title}s`;
+	const stats: QualityStat[] = [];
+	for (const container of ['fluid-wagon', 'storage-tank']) {
+		const volume = exportedValues(container, 'fluid_capacity');
+		const title = items[container].title;
+		stats.push(
+			{
+				key: `${container}:energy`,
+				label: `${title}: energy`,
+				format: 'energy',
+				values: volume.map((v) => tidy(v * perUnit))
+			},
+			{
+				key: `${container}:turbine-time`,
+				label: `${title}: turbine time`,
+				format: 'seconds',
+				values: volume.map((v, q) => tidy(v / usage[q]))
+			}
+		);
+	}
+	for (const recipe of Object.values(recipes)) {
+		const product = recipe.products.find(
+			(a) => a.kind === 'fluid' && a.name === 'steam' && a.temperature === temperature
+		);
+		if (!product || recipe.recycling) continue;
+		for (const id of recipe.madeIn) {
+			const crafter = crafters[id];
+			if (!crafter.item) continue;
+			const rate = exportedValues(crafter.item, 'crafting_speed').map(
+				(speed) => (product.amount * speed) / recipe.time
+			);
+			stats.push(
+				{
+					key: `${recipe.name}:${id}:steam`,
+					label: `${recipe.title}, ${crafter.title}: steam`,
+					format: 'perSecond',
+					values: rate.map(tidy)
+				},
+				{
+					key: `${recipe.name}:${id}:turbines`,
+					label: `${recipe.title}, ${crafter.title}: ${turbines}`,
+					format: 'machines',
+					values: rate.map((v, q) => tidy(v / usage[q]))
+				}
+			);
+		}
+	}
+	return {
+		text: [
+			`In a ${items['steam-turbine'].title}, ${fmtPlain(temperature)} °C steam gives ${fmtPlain(perUnit / 1000)} kJ per unit: ${fmtPlain(heatCapacity / 1000)} kJ for each °C above ${fmtPlain(steam.default_temperature)} °C.`,
+			`Energy is what a full container of ${fmtPlain(temperature)} °C steam makes in steam turbines; turbine time is how long it runs one turbine. ${turbines} per machine are those its steam keeps at full output.`,
+			'Each column uses that quality for every machine and container, without modules or beacons.'
+		],
+		stats
+	};
+}
+fluids.steam.notes = steamNotes();
+
 // ---------------------------------------------------------------- sources
 
 function addSource(kind: ItemKind, name: string, s: Source) {

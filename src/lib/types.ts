@@ -113,6 +113,13 @@ export interface Item {
 	/** Fluids only. */
 	defaultTemperature?: number;
 	maxTemperature?: number;
+	/** Worked numbers kept on the page like a note (steam). */
+	notes?: Note;
+}
+
+export interface Note {
+	text: string[];
+	stats: QualityStat[];
 }
 
 export type Effect =
@@ -184,6 +191,7 @@ export type StatFormat =
 	| 'chunks'
 	| 'kmh'
 	| 'seconds'
+	| 'machines'
 	| 'text';
 
 export interface Resistance {

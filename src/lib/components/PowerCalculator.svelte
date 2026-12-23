@@ -31,20 +31,14 @@
 	let result = $derived(computePlant(plant, source, quality, layout.count, layout.multiplier));
 	let chain = $derived([
 		...(plant.converter
-			? [{ item: plant.converter.item, amount: machines(result.converters!) }]
+			? [{ item: plant.converter.item, amount: fmtStat('machines', result.converters!) }]
 			: []),
-		{ item: plant.generator, amount: machines(result.generators) }
+		{ item: plant.generator, amount: fmtStat('machines', result.generators) }
 	]);
 
 	/** An input's value as a count from 1 to MAX (empty or invalid input counts as 1). */
 	function whole(v: number | null): number {
 		return Math.min(MAX, Math.max(1, Math.floor(v ?? 1) || 1));
-	}
-
-	/** "82.47 → 83" when the machines needed are fractional, "48" when they are not. */
-	function machines(x: number): string {
-		const r = Math.round(x);
-		return Math.abs(x - r) < 1e-6 ? fmtNumber(r) : `${fmtNumber(x)} → ${fmtNumber(Math.ceil(x))}`;
 	}
 
 	const watts = (v: number) => fmtStat('power', v);

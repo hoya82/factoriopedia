@@ -144,6 +144,11 @@ export function fmtStat(format: StatFormat, v: number | string): string {
 			return `${fmtNumber(Math.round(v * 10) / 10)} km/h`;
 		case 'seconds':
 			return fmtSeconds(v);
+		case 'machines': {
+			// Machines needed: "82.47 → 83" when fractional, "48" when not.
+			const r = Math.round(v);
+			return Math.abs(v - r) < 1e-6 ? fmtNumber(r) : `${fmtNumber(v)} → ${fmtNumber(Math.ceil(v))}`;
+		}
 		default:
 			// Quality steps of 30% give values like 1.625; do not round those to 2 decimals.
 			return v.toLocaleString('en-US', { maximumFractionDigits: 3 });

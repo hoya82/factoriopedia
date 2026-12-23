@@ -190,6 +190,16 @@
 				{/key}
 			</section>
 		{/if}
+
+		{#if item.notes}
+			<section>
+				<h2>Notes</h2>
+				{#each item.notes.text as line (line)}
+					<p class="note">{line}</p>
+				{/each}
+				<QualityStats stats={item.notes.stats} />
+			</section>
+		{/if}
 	</div>
 </article>
 
@@ -215,6 +225,10 @@
 	.desc {
 		margin: 0;
 		white-space: pre-line;
+	}
+	.note {
+		margin: 0;
+		color: var(--c-muted);
 	}
 	section {
 		display: grid;

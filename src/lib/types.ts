@@ -213,6 +213,33 @@ export interface Quality {
 	color: string;
 }
 
+/** One kind of source a generator can run on. Values are per quality, W. */
+export interface PowerSource {
+	/** Item that places the source. */
+	item: string;
+	/** Energy one source passes on (steam, heat or plasma) without neighbour bonus. */
+	output: number[];
+	/** Bonus each adjacent source adds (1 = +100%); 0 when sources do not boost each other. */
+	neighbourBonus: number;
+	/** Fuel one source burns at full output, whatever its neighbour bonus. */
+	fuel: number[];
+	/** The only fuel the source takes, for a count per minute. */
+	fuelItem?: { name: string; value: number };
+	/** Electricity one source draws. */
+	electricity?: number[];
+}
+
+/** A generator that needs a partner to run, with what can feed it. */
+export interface PowerPlant {
+	/** Item of the generator, whose page shows the rate calculator. */
+	generator: string;
+	/** Electricity one generator makes at full load, W per quality. */
+	power: number[];
+	/** Machine between the sources and the generators (heat exchanger), with the heat it takes. */
+	converter?: { item: string; power: number[] };
+	sources: PowerSource[];
+}
+
 export interface Pedia {
 	version: string;
 	/** Visible qualities, normal first. */
@@ -227,6 +254,8 @@ export interface Pedia {
 	surfaces: Record<string, { title: string; icon: string }>;
 	groups: Group[];
 	search: SearchEntry[];
+	/** Rate calculators, by generator item. */
+	power: Record<string, PowerPlant>;
 }
 
 export interface TechTreeLayout {

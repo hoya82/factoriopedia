@@ -2,6 +2,7 @@
 	import { fmtNumber, fmtTicks, href, iconUrl, pedia } from '#lib/data.js';
 	import { tip } from '#lib/tooltip.svelte.js';
 	import type { Item } from '#lib/types.js';
+	import PowerCalculator from './PowerCalculator.svelte';
 	import QualityStats from './QualityStats.svelte';
 	import RecipeView from './RecipeView.svelte';
 	import Slot from './Slot.svelte';
@@ -24,6 +25,7 @@
 	);
 	/** Keys of the per-quality stats, which replace the plain rows for the same values. */
 	let statKeys = $derived(new Set(item.stats?.map((s) => s.key)));
+	let plant = $derived(pedia.power[item.name]);
 	// Only what the game shows: the prototype type (ammo, rail-planner...) is internal.
 	let typeLabel = $derived(item.kind === 'fluid' ? 'Fluid' : 'Item');
 </script>
@@ -176,6 +178,16 @@
 			<section>
 				<h2>Recycling</h2>
 				<RecipeView recipe={recycling} highlight={item.name} />
+			</section>
+		{/if}
+
+		{#if plant}
+			<section>
+				<h2>Rate calculator</h2>
+				<!-- Keyed so the inputs start over on another generator's page. -->
+				{#key plant.generator}
+					<PowerCalculator {plant} />
+				{/key}
 			</section>
 		{/if}
 	</div>

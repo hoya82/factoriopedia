@@ -26,6 +26,8 @@ import type {
 	Item,
 	ItemKind,
 	Pedia,
+	PowerPlant,
+	PowerSource,
 	Quality,
 	QualityStat,
 	Recipe,
@@ -38,6 +40,7 @@ import type {
 	TechTreeLayout,
 	TechTrigger
 } from '../src/lib/types';
+import { blockMultiplier } from '../src/lib/power';
 
 const ROOT = resolve(import.meta.dir, '..');
 const DUMP = join(ROOT, 'dump');
@@ -89,10 +92,28 @@ const EXPORT_TICK_FILE = join(DUMP, 'factoriopedia-export-tick.json');
 if (!existsSync(EXPORT_TICK_FILE)) {
 	throw new Error(`${EXPORT_TICK_FILE} is missing: run \`bun run dump\` again`);
 }
+/** Reactors with a neighbour bonus, built alone and in 2 × N blocks and run (one value per reactor). */
+type ReactorProbe = {
+	neighbour_bonus: number;
+	layouts: {
+		columns: number;
+		rows: number;
+		/** Bonus each reactor gets; reactors only (the API hides it on fusion reactors). */
+		bonus?: number[];
+		/** Fuel each reactor burns, W. */
+		fuel_power: number[];
+		/** Temperature of the fluid each reactor makes, mixed along its pipe connections. */
+		temperature?: number[];
+	}[];
+};
 const exportedTick = JSON.parse(readFileSync(EXPORT_TICK_FILE, 'utf8')) as {
 	roboports: Record<string, { construction_area: number[]; robot_limit: number[] }>;
+	reactors?: Record<string, ReactorProbe>;
 	errors?: string[] | Record<string, never>;
 };
+if (!exportedTick.reactors) {
+	throw new Error(`${EXPORT_TICK_FILE} is from an older export mod: run \`bun run dump\` again`);
+}
 for (const [file, errors] of [
 	['export', exported.errors],
 	['export (tick)', exportedTick.errors]
@@ -858,6 +879,130 @@ for (const it of Object.values(items)) {
 	checkPollution(it, p);
 }
 
+// ---------------------------------------------------------------- power plants
+
+/**
+ * Generators that need a partner to run and what can feed them, for the rate calculator
+ * on the generator's page. Heat reaches a steam turbine through heat exchangers.
+ */
+const POWER_PLANTS: { generator: string; converter?: string; sources: string[] }[] = [
+	{ generator: 'steam-engine', sources: ['boiler'] },
+	{
+		generator: 'steam-turbine',
+		converter: 'heat-exchanger',
+		sources: ['nuclear-reactor', 'heating-tower']
+	},
+	{ generator: 'fusion-generator', sources: ['fusion-reactor'] }
+];
+
+/** Per-quality values of a stat from the export mod (tidied like the stats tables). */
+function exportedValues(item: string, key: string): number[] {
+	const values = exported.stats![item]?.find((s) => s.key === key)?.values;
+	if (!values) throw new Error(`power plant: ${item} has no "${key}" stat in the export`);
+	return values.map(tidy) as number[];
+}
+
+const scaled = (values: number[], k: number) => values.map((v) => v * k);
+
+/** The only item a burner takes as fuel, if it takes exactly one. */
+function onlyFuel(burner: Proto): PowerSource['fuelItem'] {
+	const categories = new Set([
+		...arr<string>(burner.fuel_categories),
+		...(burner.fuel_category ? [burner.fuel_category as string] : [])
+	]);
+	const fuels = ITEM_TYPES.flatMap((t) => Object.values(raw[t] ?? {})).filter(
+		(p) =>
+			p.fuel_value &&
+			[...arr<string>(p.fuel_categories), p.fuel_category].some((c) => categories.has(c))
+	);
+	const value = fuels.length === 1 ? parseEnergy(fuels[0].fuel_value) : undefined;
+	return value ? { name: fuels[0].name, value } : undefined;
+}
+
+/** Name of the entity an item places. */
+function placedEntity(item: string): string {
+	const p = ITEM_TYPES.map((t) => raw[t]?.[item]).find(Boolean);
+	if (!p?.place_result) throw new Error(`power plant: ${item} places no entity`);
+	return p.place_result;
+}
+
+function powerSource(item: string): PowerSource {
+	const entity = entityProtos[placedEntity(item)];
+	const burner = entity.burner ?? entity.energy_source;
+	const usage = exportedValues(item, 'energy_usage');
+	const source: PowerSource = {
+		item,
+		output: [],
+		neighbourBonus: exportedTick.reactors![entity.name]?.neighbour_bonus ?? 0,
+		fuel: usage,
+		fuelItem: onlyFuel(burner)
+	};
+	if (entity.type === 'fusion-reactor') {
+		// A fusion generator makes amount × temperature × heat capacity from plasma; the
+		// reactor burns as much fuel as that, and its energy usage is the electricity it draws.
+		const fluid = raw.fluid[entity.output_fluid_box.filter];
+		const perUnit = parseEnergy(fluid.heat_capacity)! * fluid.default_temperature;
+		source.output = scaled(exportedValues(item, `fluid_output:${fluid.name}`), perUnit);
+		source.fuel = source.output;
+		source.electricity = usage;
+	} else if (entity.type === 'reactor') {
+		source.output = exportedValues(item, 'heat_output');
+	} else {
+		// Boiler: the steam carries what the fuel gives at the burner's effectivity.
+		source.output = scaled(usage, burner.effectivity ?? 1);
+	}
+	return source;
+}
+
+const power: Record<string, PowerPlant> = {};
+for (const { generator, converter, sources } of POWER_PLANTS) {
+	power[generator] = {
+		generator,
+		power: exportedValues(generator, 'energy_production'),
+		converter: converter
+			? { item: converter, power: exportedValues(converter, 'energy_usage') }
+			: undefined,
+		sources: sources.map(powerSource)
+	};
+}
+
+/**
+ * The calculator assumes what the reactor probes measure in game: 2 × N blocks give
+ * blockMultiplier(N) times one reactor, and fuel use does not change with the bonus.
+ */
+function checkReactorProbes(): void {
+	const sources = new Map(Object.values(power).flatMap((p) => p.sources.map((s) => [s.item, s])));
+	for (const [name, probe] of Object.entries(exportedTick.reactors!)) {
+		const source = sources.get(name);
+		const entity = entityProtos[name];
+		const fluid = entity.output_fluid_box && raw.fluid[entity.output_fluid_box.filter];
+		for (const { columns, rows, bonus, fuel_power, temperature } of probe.layouts) {
+			const at = `${name} ${columns}×${rows}`;
+			const want = columns === 1 && rows === 1 ? 1 : blockMultiplier(rows, probe.neighbour_bonus);
+			const sum = (list: number[]) => list.reduce((a, b) => a + b, 0);
+			// Fusion reactors show their bonus only as plasma temperature, which mixes with the
+			// cooler plasma of the first ticks, so it gets a looser tolerance.
+			const [got, tolerance] = bonus
+				? [sum(bonus.map((b) => 1 + b)), 1e-9]
+				: temperature && fluid
+					? [sum(temperature) / fluid.default_temperature, 0.02]
+					: [NaN, 0];
+			if (!(Math.abs(got - want) <= tolerance * want)) {
+				console.warn(
+					`reactor probe ${at}: output ${got} × one reactor, calculator assumes ${want}`
+				);
+			}
+			const fuel = source?.fuel[0];
+			if (fuel !== undefined && fuel_power.some((f) => Math.abs(f - fuel) > 1e-3 * fuel)) {
+				console.warn(
+					`reactor probe ${at}: burns ${fuel_power.join(', ')} W, calculator assumes ${fuel}`
+				);
+			}
+		}
+	}
+}
+checkReactorProbes();
+
 // ---------------------------------------------------------------- surfaces
 
 const surfaceProps = raw['surface-property'];
@@ -1481,7 +1626,8 @@ const pedia: Pedia = {
 	crafters,
 	surfaces,
 	groups,
-	search
+	search,
+	power
 };
 
 mkdirSync(GEN, { recursive: true });

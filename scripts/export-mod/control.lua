@@ -9,9 +9,10 @@
 --                 equipment it becomes, with one value per quality
 --   combat_robots health and lifetime of the robots that capsules and rockets create
 --
--- Some values only exist after the first tick (a character's logistic cell). on_init
--- places probes for them in the map; the dump then runs the saved map for a few ticks
--- with --benchmark, and on_tick writes factoriopedia-export-tick.json.
+-- Some values only exist after the first tick (a character's logistic cell) or once
+-- entities run (the neighbour bonus of reactors). on_init places probes for them in the
+-- map; the dump then runs the saved map for a few ticks with --benchmark, and on_tick
+-- writes factoriopedia-export-tick.json.
 --
 -- Values are read from the engine wherever the API has a quality-aware getter. The
 -- rest use the quality prototype's own multipliers (documented in QualityPrototype),
@@ -470,17 +471,132 @@ local function place_roboport_probes()
   storage.roboport_probes = probes
 end
 
-script.on_event(defines.events.on_tick, function(event)
-  local probes = storage.roboport_probes
-  if not probes or storage.probed then return end
-  local ready = true
-  for _, probe in ipairs(probes) do
-    if not (probe.wearer.logistic_cell and probe.wearer.logistic_network) then ready = false end
+--- Reactor blocks (columns × rows): a lone reactor and the 2 × N blocks players build.
+local REACTOR_LAYOUTS = { { 1, 1 }, { 2, 1 }, { 2, 2 }, { 2, 3 } }
+--- Fuel is read at the first tick from FUEL_TICK and again when the probes are read.
+local FUEL_TICK, PROBE_TICK = 10, 40
+
+--- A fuel item the burner accepts.
+local function fuel_for(burner)
+  for name, item in pairs(prototypes.item) do
+    for _, category in ipairs(item.fuel_categories or {}) do
+      if burner.fuel_categories[category] then return name end
+    end
   end
-  if not ready and event.tick < 30 then return end
+end
+
+--- Every reactor type with a neighbour bonus, built in each of REACTOR_LAYOUTS and
+--- running: fuelled, fed its input fluids and powered when it needs electricity.
+local function place_reactor_probes()
+  local reactors, band = {}, 0
+  local found = prototypes.get_entity_filtered({ { filter = "type", type = { "reactor", "fusion-reactor" } } })
+  for name, reactor in pairs(found) do
+    if (reactor.neighbour_bonus or 0) > 0 then
+      local fuel = fuel_for(reactor.burner_prototype)
+      local w, h = reactor.tile_width, reactor.tile_height
+      local layouts = {}
+      for j, size in ipairs(REACTOR_LAYOUTS) do
+        local columns, rows = size[1], size[2]
+        local x0, y0 = -60 + 30 * (j - 1), -60 + 25 * band
+        local entities = {}
+        for r = 0, rows - 1 do
+          for c = 0, columns - 1 do
+            local e = test_surface().create_entity({
+              name = name, position = { x0 + (c + 0.5) * w, y0 + (r + 0.5) * h }, force = "player"
+            })
+            if not e then error("cannot create " .. name) end
+            if fuel then e.insert({ name = fuel, count = 1 }) end
+            for _, box in ipairs(reactor.fluidbox_prototypes) do
+              if box.production_type == "input" and box.filter then
+                e.insert_fluid({ name = box.filter.name, amount = 1e6 })
+              end
+            end
+            entities[#entities + 1] = e
+          end
+        end
+        if reactor.electric_energy_source_prototype then
+          -- A substation beside the block reaches its first column; the interface in
+          -- its supply area powers it.
+          local x, y = x0 + columns * w + 1, y0 + rows * h / 2
+          test_surface().create_entity({ name = "substation", position = { x, y }, force = "player" })
+          local source = test_surface().create_entity({
+            name = "electric-energy-interface", position = { x + 3, y }, force = "player"
+          })
+          source.electric_buffer_size = 1e12
+          source.power_production = 1e9
+          source.energy = 1e12
+        end
+        layouts[j] = { columns = columns, rows = rows, entities = entities }
+      end
+      reactors[name] = { neighbour_bonus = reactor.neighbour_bonus, layouts = layouts }
+      band = band + 1
+    end
+  end
+  storage.reactor_probes = reactors
+end
+
+--- The fluid in an entity's first output fluidbox, if any.
+local function output_fluid(e)
+  for i = 1, e.fluids_count do
+    local box = e.get_fluid_box_prototype(i)
+    if box and box.object_name ~= "LuaFluidBoxPrototype" then box = box[1] end
+    if box and box.production_type == "output" then return e.get_fluid(i) end
+  end
+end
+
+--- Per reactor of each probed block: the fuel it burns (W), the neighbour bonus it gets
+--- (readable on reactors only) and, for reactors that make a fluid, the temperature of
+--- that fluid. Fusion reactors show their bonus only there: their plasma is 1 million °C
+--- times (1 + bonus), mixed with the plasma of the reactors it is piped to.
+local function read_reactor_probes(tick, tick_errors)
+  local out = {}
+  local seconds = (tick - storage.fuel_tick) / TICKS_PER_SECOND
+  for name, reactor in pairs(storage.reactor_probes) do
+    local layouts = {}
+    for j, layout in ipairs(reactor.layouts) do
+      local bonus, fuel_power, temperature = {}, {}, {}
+      for i, e in ipairs(layout.entities) do
+        if e.type == "reactor" then bonus[i] = e.neighbour_bonus end
+        local before = layout.fuel[i]
+        if before and e.burner.currently_burning then
+          fuel_power[i] = (before - e.burner.remaining_burning_fuel) / seconds
+        else
+          fuel_power[i] = 0
+          tick_errors[#tick_errors + 1] = name .. ": probe " .. j .. "/" .. i .. " burns no fuel"
+        end
+        local fluid = output_fluid(e)
+        if fluid then temperature[i] = fluid.temperature end
+      end
+      layouts[j] = {
+        columns = layout.columns,
+        rows = layout.rows,
+        bonus = #bonus > 0 and bonus or nil,
+        fuel_power = fuel_power,
+        temperature = #temperature > 0 and temperature or nil,
+      }
+    end
+    out[name] = { neighbour_bonus = reactor.neighbour_bonus, layouts = layouts }
+  end
+  return out
+end
+
+script.on_event(defines.events.on_tick, function(event)
+  if storage.probed then return end
+  if not storage.fuel_tick and event.tick >= FUEL_TICK then
+    storage.fuel_tick = event.tick
+    for _, reactor in pairs(storage.reactor_probes) do
+      for _, layout in ipairs(reactor.layouts) do
+        layout.fuel = {}
+        for i, e in ipairs(layout.entities) do
+          layout.fuel[i] = e.burner.currently_burning and e.burner.remaining_burning_fuel or nil
+        end
+      end
+    end
+  end
+  if event.tick < PROBE_TICK then return end
   storage.probed = true
   local roboports, tick_errors = {}, {}
-  for _, probe in ipairs(probes) do
+  for _, probe in ipairs(storage.roboport_probes) do
     local cell, network = probe.wearer.logistic_cell, probe.wearer.logistic_network
     if cell and network then
       local entry = roboports[probe.item] or { construction_area = {}, robot_limit = {} }
@@ -491,9 +607,10 @@ script.on_event(defines.events.on_tick, function(event)
       tick_errors[#tick_errors + 1] = probe.item .. " (quality " .. probe.index .. "): no logistic cell at tick " .. event.tick
     end
   end
+  local reactors = read_reactor_probes(event.tick, tick_errors)
   helpers.write_file(
     "factoriopedia-export-tick.json",
-    helpers.table_to_json({ roboports = roboports, errors = tick_errors }),
+    helpers.table_to_json({ roboports = roboports, reactors = reactors, errors = tick_errors }),
     false
   )
 end)
@@ -539,6 +656,7 @@ script.on_init(function()
   end
 
   place_roboport_probes()
+  place_reactor_probes()
 
   helpers.write_file(
     "factoriopedia-export.json",
